@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+# Polls GitHub for PRs awaiting my review and spawns one claude reviewer pane per
+# PR that still lacks the required approvals. Runs inside the monitor pane.
+set -uo pipefail
+
+HERDR="${HERDR_BIN_PATH:-$HOME/.local/bin/herdr}"
+STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/herdr-pr-reviews"
+POLL_SECONDS=900
+PROJECTS_DIR="$HOME/Projects"
+
+: "${HERDR_WORKSPACE_ID:?HERDR_WORKSPACE_ID unset: run this inside a herdr monitor pane}"
+mkdir -p "$STATE_DIR"
+
+log() { printf '%s %s\n' "$(date '+%F %T')" "$*"; }
+
+declare -A REQUIRED_CACHE
+
+required_approvals() {
+    local repo="$1" base="$2" key="$1|$2" count
+    if [[ -z "${REQUIRED_CACHE[$key]:-}" ]]; then
+        count="$(gh api "repos/$repo/rules/branches/$base" 2>/dev/null \
+            | jq -r '[.[] | select(.type == "pull_request") | .parameters.required_approving_review_count] | max // empty')"
+        REQUIRED_CACHE[$key]="${count:-1}"
+    fi
+    echo "${REQUIRED_CACHE[$key]}"
+}
+
+reviewer_exists() {
+    local name="$1" label="$2"
+    "$HERDR" agent get "$name" >/dev/null 2>&1 && return 0
+    "$HERDR" pane list 2>/dev/null \
+        | jq -e --arg l "$label" '.result.panes | any(.label == $l)' >/dev/null
+}
+
+# Claude retitles its pane on start, so the rename is repeated after agent start.
+# Terminal cells are about twice as tall as wide, so a pane counts as wide
+# only when its width is at least double its height.
+# Anchors on the workspace's FIRST tab, not the current one: `pane layout --current`
+# is tab-scoped, so splitting its biggest pane piles reviews into this monitor's own tab.
+split_target() {
+    local first anchor
+    first="$("$HERDR" tab list --workspace "$HERDR_WORKSPACE_ID" 2>/dev/null \
+        | jq -r '.result.tabs | min_by(.number) | .tab_id // empty')"
+    [[ -n "$first" ]] || return 0
+
+    anchor="$("$HERDR" pane list 2>/dev/null \
+        | jq -r --arg t "$first" '.result.panes | map(select(.tab_id == $t)) | .[0].pane_id // empty')"
+    [[ -n "$anchor" ]] || return 0
+
+    "$HERDR" pane layout --pane "$anchor" 2>/dev/null \
+        | jq -r '
+            .result.layout.panes
+            | max_by(.rect.width * .rect.height)
+            | "\(.pane_id) \(if .rect.width >= 2 * .rect.height then "right" else "down" end)"'
+}
+
+prepare_worktree() {
+    local clone="$1" n="$2" base="$3" wt="$1/.claude/worktrees/review-pr-$2" branch="review/pr-$2"
+    git -C "$clone" fetch -q origin "$base" || return 1
+    # Git refuses to fetch into a branch that a worktree has checked out, so a respawn resets it instead.
+    if [[ -d "$wt" ]]; then
+        git -C "$wt" fetch -q origin "pull/$n/head" || return 1
+        git -C "$wt" checkout -q -f -B "$branch" FETCH_HEAD || return 1
+    else
+        git -C "$clone" fetch -q origin "pull/$n/head:$branch" --force || return 1
+        git -C "$clone" worktree add -q "$wt" "$branch" || return 1
+    fi
+}
+
+spawn_reviewer() {
+    local repo="$1" n="$2" base="$3" url="$4" title="$5" display="$6"
+    local name="pr-$n" clone="$PROJECTS_DIR/${repo#*/}" wt target pane dir new label
+
+    if [[ ! -d "$clone/.git" && ! -f "$clone/.git" ]]; then
+        log "$repo#$n no local clone at $clone, skipped"
+        return 1
+    fi
+    wt="$clone/.claude/worktrees/review-pr-$n"
+    prepare_worktree "$clone" "$n" "$base" || { log "$repo#$n worktree setup failed"; return 1; }
+
+    target="$(split_target)"
+    if [[ -z "$target" ]]; then
+        log "$repo#$n cannot find a pane to split in $HERDR_WORKSPACE_ID"
+        return 1
+    fi
+    pane="${target% *}" dir="${target#* }"
+    new="$("$HERDR" pane split "$pane" --direction "$dir" --no-focus --cwd "$wt" \
+        | jq -r '.result.pane.pane_id // empty')"
+    if [[ -z "$new" ]]; then
+        log "$repo#$n pane split failed"
+        return 1
+    fi
+
+    "$HERDR" pane rename "$new" "$display" >/dev/null
+    sleep 1
+    label="$("$HERDR" pane get "$new" 2>/dev/null | jq -r '.result.pane.label // empty')"
+    [[ "$label" == "$display" ]] || "$HERDR" pane rename "$new" "$display" >/dev/null
+
+    if ! "$HERDR" agent start "$name" --kind claude --pane "$new" -- \
+        --name "$display" --remote-control --dangerously-skip-permissions >/dev/null; then
+        log "$repo#$n agent start failed in pane $new"
+        return 1
+    fi
+    "$HERDR" pane rename "$new" "$display" >/dev/null
+    "$HERDR" agent prompt "$name" "/pr-review $url" >/dev/null \
+        || { log "$repo#$n prompt failed"; return 1; }
+    log "$repo#$n reviewer spawned in pane $new ($dir split of $pane)"
+}
+
+# A closed pane is the exit signal. Process cwd is not: Claude leaks its LSP servers,
+# which keep the worktree as cwd after the pane is gone, so teardown terminates them.
+cleanup_worktrees() {
+    local panes wt real clone branch
+    panes="$("$HERDR" pane list 2>/dev/null)" || return
+    for wt in "$PROJECTS_DIR"/*/.claude/worktrees/review-pr-*; do
+        [[ -d "$wt" ]] || continue
+        real="$(realpath "$wt")"
+        jq -e --arg r "$real" '.result.panes | any(.cwd == $r or (.cwd | startswith($r + "/")))' \
+            <<<"$panes" >/dev/null && continue
+        if [[ -n "$(git -C "$wt" status --porcelain 2>/dev/null)" ]]; then
+            log "$wt has uncommitted changes, kept"
+            continue
+        fi
+        find /proc/[0-9]*/cwd -maxdepth 0 -printf '%h %l\n' 2>/dev/null \
+            | awk -v r="$real" '$2 == r || index($2, r "/") == 1 { sub("/proc/", "", $1); print $1 }' \
+            | xargs -r kill 2>/dev/null
+        clone="${wt%/.claude/worktrees/*}" branch="review/pr-${wt##*/review-pr-}"
+        if git -C "$clone" worktree remove --force "$wt"; then
+            git -C "$clone" branch -q -D "$branch" 2>/dev/null
+            log "$wt removed"
+        else
+            log "$wt removal failed"
+        fi
+    done
+    for clone in "$PROJECTS_DIR"/*/; do
+        [[ -e "$clone/.git" ]] || continue
+        git -C "$clone" for-each-ref --format='%(refname:short) %(worktreepath)' 'refs/heads/review/pr-*' \
+            | awk 'NF == 1 { print $1 }' \
+            | while read -r branch; do
+                git -C "$clone" branch -q -D "$branch" && log "${clone%/} $branch removed"
+            done
+    done
+}
+
+# Bot approvals (claude[bot]) do not satisfy the ruleset's team approval requirement.
+approval_count() {
+    gh api "repos/$1/pulls/$2/reviews" --paginate 2>/dev/null \
+        | jq -rs '[add | .[] | select(.user.type != "Bot" and .state != "COMMENTED")]
+            | group_by(.user.login) | map(sort_by(.submitted_at) | last | select(.state == "APPROVED")) | length'
+}
+
+# Walks the review worktrees, not the search results: my own approval drops the review
+# request. The label match spares panes opened by hand inside a review worktree.
+close_approved_reviewers() {
+    local panes wt real clone n repo base approvals required pane
+    panes="$("$HERDR" pane list 2>/dev/null)" || return
+    for wt in "$PROJECTS_DIR"/*/.claude/worktrees/review-pr-*; do
+        [[ -d "$wt" ]] || continue
+        real="$(realpath "$wt")"
+        clone="${wt%/.claude/worktrees/*}" n="${wt##*/review-pr-}"
+        jq -e --arg r "$real" --arg l "PR#$n:" '.result.panes | any(((.cwd == $r or (.cwd | startswith($r + "/"))) and (.label | contains($l))))' \
+            <<<"$panes" >/dev/null || continue
+        repo="$(cd "$clone" && gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null)" \
+            || { log "$wt gh repo view failed"; continue; }
+        base="$(gh pr view "$n" -R "$repo" --json baseRefName -q .baseRefName 2>/dev/null)" \
+            || { log "$repo#$n gh pr view failed"; continue; }
+        approvals="$(approval_count "$repo" "$n")" || { log "$repo#$n gh api reviews failed"; continue; }
+        required="$(required_approvals "$repo" "$base")"
+        ((approvals >= required)) || continue
+        jq -r --arg r "$real" --arg l "PR#$n:" '.result.panes[] | select(((.cwd == $r or (.cwd | startswith($r + "/"))) and (.label | contains($l)))) | .pane_id' \
+            <<<"$panes" | while read -r pane; do
+                "$HERDR" pane close "$pane" >/dev/null \
+                    && log "$repo#$n approvals $approvals/$required, reviewer pane $pane closed" \
+                    || log "$repo#$n pane $pane close failed"
+            done
+    done
+}
+
+poll() {
+    local prs line repo n url title author display base head data approvals required state_file
+    REQUIRED_CACHE=()
+    close_approved_reviewers
+    cleanup_worktrees
+    if ! prs="$(gh search prs --review-requested=@me --state=open \
+        --json repository,number,title,url,author,createdAt --limit 100)"; then
+        log "gh search failed"
+        return
+    fi
+    while IFS= read -r line; do
+        repo="$(jq -r '.repository.nameWithOwner' <<<"$line")"
+        n="$(jq -r '.number' <<<"$line")"
+        url="$(jq -r '.url' <<<"$line")"
+        title="$(jq -r '.title' <<<"$line")"
+        author="$(jq -r '.author.login' <<<"$line")"
+        display="$(jq -r '.createdAt[:10]' <<<"$line") PR#$n: $title ($author)"
+        if ! read -r base head < <(gh pr view "$n" -R "$repo" --json baseRefName,headRefOid \
+            -q '"\(.baseRefName) \(.headRefOid)"' 2>/dev/null); then
+            log "$repo#$n gh pr view failed"
+            continue
+        fi
+        if ! approvals="$(approval_count "$repo" "$n")"; then
+            log "$repo#$n gh api reviews failed"
+            continue
+        fi
+        required="$(required_approvals "$repo" "$base")"
+        state_file="$STATE_DIR/${repo//\//_}_$n"
+
+        if ((approvals >= required)); then
+            log "$repo#$n approvals $approvals/$required, enough reviews: no reviewer"
+        # A re-request after new pushes moves the head, so the closed reviewer comes back.
+        elif [[ "$(cat "$state_file" 2>/dev/null)" == "$head" ]]; then
+            log "$repo#$n approvals $approvals/$required, reviewer already spawned at ${head:0:10}"
+        elif reviewer_exists "pr-$n" "$display"; then
+            log "$repo#$n approvals $approvals/$required, pr-$n already exists"
+        else
+            log "$repo#$n approvals $approvals/$required, spawning reviewer"
+            spawn_reviewer "$repo" "$n" "$base" "$url" "$title" "$display" && echo "$head" >"$state_file"
+        fi
+    done < <(jq -c '.[]' <<<"$prs")
+}
+
+while true; do
+    poll
+    sleep "$POLL_SECONDS"
+done

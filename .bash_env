@@ -1,5 +1,10 @@
 export DOCKER_CLI_EXPERIMENTAL=enabled
 
+source "$HOME/.cargo/env"
+# Generated for envman. Do not edit.
+[ -s "$HOME/.config/envman/load.sh" ] && source "$HOME/.config/envman/load.sh"
+
+
 #
 # Paths
 #
@@ -17,6 +22,8 @@ export PATH="$PATH:$GOPATH/bin"
 export PATH="${KREW_ROOT:-$HOME/.krew}/bin:$PATH"
 export PATH="$HOME/.local/bin:$PATH"
 export PATH="$HOME/.symfony/bin:$PATH"
+export PATH="$PATH:/home/mihai-stancu/.local/share/JetBrains/Toolbox/scripts"
+
 #
 # Other
 export TERM='xterm'

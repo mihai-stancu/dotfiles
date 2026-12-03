@@ -2,14 +2,10 @@
 
 alias guard-desktop='command -v gnome-shell >/dev/null 2>&1 || exit 0'
 
-new-stuff-for-review() {
-	apt shellcheck
-	apt fuse3
-	apt tmux
-	bin tldr https://raw.githubusercontent.com/raylee/tldr/master/tldr
+android() {
+	guard adb
 
-	guard-desktop
-	apt printer-driver-fujixerox
+	apt adb # read logcat and install debug APKs on a USB phone
 }
 
 antlr4() {
@@ -40,8 +36,10 @@ az-cli() {
 bash-import() {
 	guard bash-import
 
-	bin bash-import https://raw.githubusercontent.com/curatorium/bash-import/main/bash-import
-	bin bash-test https://raw.githubusercontent.com/curatorium/bash-import/main/bash-test
+	# release artifacts are bash-import-packed; raw main is unbundled source
+	# that breaks outside its own repo (sources .deps/ relative to CWD)
+	bin bash-import https://github.com/curatorium/bash-import/releases/latest/download/bash-import
+	bin bash-test https://github.com/curatorium/bash-import/releases/latest/download/bash-test
 }
 
 brave() {
@@ -54,9 +52,11 @@ brave() {
 }
 
 cargo() {
-	guard cargo
+	guard rustup
 
-	apt cargo
+	# rustup keeps a current stable toolchain in ~/.cargo/bin, which precedes /usr/bin in PATH
+	apt rustup
+	defer <<<"sudo -u $USER -H rustup default stable"
 }
 
 ci-tools() {
@@ -66,6 +66,7 @@ ci-tools() {
 	src github https://cli.github.com/packages stable main
 	apt gh
 	apt git
+	apt git-filter-repo
 
 	apt gettext
 	apt gron
@@ -73,6 +74,7 @@ ci-tools() {
 	apt jq
 	apt patch
 	apt python3-html2text # HTML to Markdown
+	apt shellcheck
 	#composer curatorium/easy-config@dev-main
 	deb https://github.com/shopify/ejson/releases/download/v1.5.2/ejson_1.5.2_linux_$ARCH.deb # @see https://github.com/shopify/ejson
 	bin eyaml https://raw.githubusercontent.com/curatorium/eyaml/refs/heads/main/eyaml # @see https://github.com/curatorium/eyaml
@@ -82,35 +84,45 @@ ci-tools() {
 	bin yq https://github.com/mikefarah/yq/releases/download/v4.35.2/yq_linux_$ARCH # YAML manipulation @see https://mikefarah.gitbook.io/yq/
 	# pup CSS selectors in the CLI
 	zip pup pup https://github.com/ericchiang/pup/releases/download/v0.4.0/pup_v0.4.0_linux_$ARCH.zip
+	tar gog gog https://github.com/openclaw/gogcli/releases/download/v0.39.1/gogcli_0.39.1_linux_amd64.tar.gz # Google Workspace CLI: Sheets cell/range/batch edits on a personal account @see https://github.com/openclaw/gogcli
 }
 
 claude-code() {
-	guard claude
+	guard --file "$HOME/.local/bin/claude"
 
 	apt golang
+	apt ripgrep # Claude Code subagents need a real rg binary; the shell function alone leaves Grep and Glob broken
+	apt tmux
+	apt glow
 
-	# claude and gopls are user-scoped (~/.local/bin, ~/go/bin): under `sudo steward`
-	# run them as the invoking user or they end up root-trapped in /root
-	defer <<-SH
-		u="\${SUDO_USER:-\$USER}"
-		as_user() { if [ "\$u" != root ] && command -v sudo >/dev/null; then sudo -u "\$u" -H "\$@"; else "\$@"; fi; }
-		as_user bash -c 'curl -fsSL https://claude.ai/install.sh | bash'
-		as_user go install golang.org/x/tools/gopls@latest
-	SH
+	ext https://claude.ai/install.sh sudo -u ${SUDO_USER:-$USER} -H bash
+	go golang.org/x/tools/gopls@latest
 
 	# LSP servers for cclsp (code intelligence in Claude Code)
-	npm intelephense		# PHP
-	npm pyright			 # Python
+	npm intelephense	 # PHP
+	npm pyright		 # Python
 	npm bash-language-server # Bash
 
 	guard-desktop
-	defer <<-SH
-		u="\${SUDO_USER:-\$USER}"
-		as_user() { if [ "\$u" != root ] && command -v sudo >/dev/null; then sudo -u "\$u" -H "\$@"; else "\$@"; fi; }
-		as_user cargo install agent-browser
-		ln -sf "\$(getent passwd "\$u" | cut -d: -f6)/.cargo/bin/agent-browser" /usr/local/bin/agent-browser
-		as_user agent-browser install
-	SH
+	# agent-browser via npm: crates.io channel is stale (0.19.0 vs 0.34.0 on npm)
+	npm agent-browser
+	defer <<<"sudo -u $USER -H agent-browser install" # downloads its Chrome into the user's home
+}
+
+codex-cli() {
+	guard codex
+
+	npm @openai/codex # @see https://github.com/openai/codex
+}
+
+claude-desktop() {
+	guard-desktop
+	guard claude-desktop
+
+	# @see https://code.claude.com/docs/en/desktop-linux
+	key claude-desktop https://downloads.claude.ai/claude-desktop/key.asc
+	src claude-desktop https://downloads.claude.ai/claude-desktop/apt/stable stable main
+	apt claude-desktop
 }
 
 composer-install() {
@@ -130,11 +142,19 @@ compression-tools() {
 	apt zip
 }
 
+cryptsetup() {
+	guard cryptsetup
+
+	# -bin = userspace tools only; the cryptsetup meta-package pulls initramfs
+	# hooks needed only for encrypting the root disk, not a loopback file vault
+	apt cryptsetup-bin
+}
+
 debug-basics() {
 	guard telnet
 
 	apt bash-completion
-	apt inetutils-ping
+	apt iputils-ping # inetutils-ping gone from resolute
 	apt less
 	apt nano
 	apt readline-common
@@ -144,7 +164,7 @@ debug-basics() {
 debug-clients() {
 	guard redis-tools
 
-	apt libfcgi0ldbl
+	apt libfcgi0t64 # time64 rename of libfcgi0ldbl (noble+)
 	apt libmemcached-tools
 	apt mariadb-client
 	apt openssh-client
@@ -154,7 +174,7 @@ debug-clients() {
 debug-networking() {
 	guard socat
 
-	apt dnsutils
+	apt bind9-dnsutils # dnsutils transitional package gone from resolute
 	apt iproute2
 	apt netcat-traditional
 	apt net-tools
@@ -206,14 +226,16 @@ docker() {
 	apt docker-ce-cli
 	apt docker-compose-plugin
 	apt docker-buildx-plugin
-	defer <<<"usermod -aG docker $USER"
+	# defer bodies expand at parse time, where steward already re-exec'd under
+	# sudo -- $USER is root there, only SUDO_USER carries the invoking user
+	defer <<<"usermod -aG docker ${SUDO_USER:-$USER}"
 
 	guard-desktop
 	#apt qemu-user-static
 	apt binfmt-support
 	defer <<<"docker run --privileged --rm tonistiigi/binfmt --install all"
-	defer <<<"sudo -u $USER docker buildx create --name multiarch --driver docker-container --platform linux/amd64,linux/arm64 --use"
-	defer <<<"sudo -u $USER docker buildx inspect --bootstrap"
+	defer <<<"sudo -u ${SUDO_USER:-$USER} docker buildx create --name multiarch --driver docker-container --platform linux/amd64,linux/arm64 --use"
+	defer <<<"sudo -u ${SUDO_USER:-$USER} docker buildx inspect --bootstrap"
 }
 
 dropbox() {
@@ -292,6 +314,11 @@ howdy() {
 
 	# PPA publishes up to noble (2026-07); newer releases use the noble build
 	case "$VERSION_CODENAME" in focal|jammy|noble) HOWDY_DIST="$VERSION_CODENAME";; *) HOWDY_DIST="noble";; esac
+	# preinst is raw python input() (not debconf) and EOF-crashes the whole apt
+	# batch under noninteractive steward; HOWDY_NO_PROMPT skips it with a
+	# none;3.5 default and the device_path defer below fixes the device anyway.
+	# eager is sourced into the shell that later runs the apt stage.
+	eager <<<"export HOWDY_NO_PROMPT=1"
 	key howdy "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x8CEBC97F3E9E1D58"
 	src howdy http://ppa.launchpad.net/boltgolt/howdy/ubuntu $HOWDY_DIST main
 	apt howdy
@@ -307,6 +334,25 @@ jetbrains-toolbox() {
 	guard jetbrains-toolbox
 
 	tar --keep jetbrains-toolbox jetbrains-toolbox-$JETBRAINSVS/bin/jetbrains-toolbox https://download-cdn.jetbrains.com/toolbox/jetbrains-toolbox-$JETBRAINSVS.tar.gz
+}
+
+gnome-launch-new-instance() {
+	guard-desktop
+
+	apt gnome-shell-extensions # bundles "Launch New Instance": Super-search/dash always opens a new window instead of switching @see https://extensions.gnome.org/extension/600/
+
+	defer <<-SH
+		GS="sudo -u ${SUDO_USER:-$USER} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/\$(id -u ${SUDO_USER:-$USER})/bus gsettings"
+		UUID=launch-new-instance@gnome-shell-extensions.gcampax.github.com
+
+		# gnome-extensions enable rejects a just-installed system extension until the shell rescans (next login); write the gsettings key directly instead.
+		CUR="\$(\$GS get org.gnome.shell enabled-extensions)"
+		case "\$CUR" in
+			*"\$UUID"*) ;;
+			"@as []"|"[]") \$GS set org.gnome.shell enabled-extensions "['\$UUID']" ;;
+			*) \$GS set org.gnome.shell enabled-extensions "\${CUR%]*}, '\$UUID']" ;;
+		esac
+	SH
 }
 
 keybindings() {
@@ -327,6 +373,10 @@ keybindings() {
 			\$GS set org.gnome.desktop.wm.keybindings move-to-workspace-\$i "['<Shift><Super>\${symbols[\$i]}']"
 		done
 
+		# Ctrl+Alt+Left/Right freed for terminal apps (herdr pane focus); Super variants remain
+		\$GS set org.gnome.desktop.wm.keybindings switch-to-workspace-left "['<Super>Left', '<Super><Alt>Left', '<Super>Page_Up']"
+		\$GS set org.gnome.desktop.wm.keybindings switch-to-workspace-right "['<Super>Right', '<Super><Alt>Right', '<Super>Page_Down']"
+
 		touch /tmp/.steward-keybindings
 	SH
 }
@@ -344,6 +394,19 @@ kubectl() {
 	apt kubectl
 	# Azure AD exec plugin referenced by the kubeconfigs
 	zip kubelogin bin/linux_amd64/kubelogin https://github.com/Azure/kubelogin/releases/download/$KUBELOGINVS/kubelogin-linux-amd64.zip
+}
+
+newrelic() {
+	guard-desktop
+	PHPVS="${PHPVS:-8.2}"
+
+	guard --file /etc/php/$PHPVS/mods-available/newrelic.ini
+
+	# APM Agent @see https://docs.newrelic.com/docs/apm/agents/php-agent/installation/php-agent-installation-ubuntu-debian/
+	key newrelic https://download.newrelic.com/NEWRELIC_APT_2DAD550E.public
+	src newrelic http://apt.newrelic.com/debian/ newrelic non-free
+	on-amd64 apt newrelic-php5
+	defer <<<"phpdismod newrelic"
 }
 
 newrelic-cli() {
@@ -371,10 +434,65 @@ nordvpn() {
 	key nordvpn https://repo.nordvpn.com/gpg/nordvpn_public.asc
 	src nordvpn https://repo.nordvpn.com/deb/nordvpn/debian stable main
 	apt nordvpn
-	defer <<<"usermod -aG nordvpn $USER"
+	# parse-time expansion under sudo: $USER is root, SUDO_USER is the real user
+	defer <<<"usermod -aG nordvpn ${SUDO_USER:-$USER}"
+
+	# Coexist with Tailscale: NordVPN's own firewall stays OFF (ufw does the
+	# blocking instead) and LAN Discovery bypasses private+CGNAT ranges
+	# (incl. 100.64.0.0/10, Tailscale's range) around the tunnel via ip rule
+	defer <<<"sudo -u ${SUDO_USER:-$USER} nordvpn set firewall off"
+	defer <<<"sudo -u ${SUDO_USER:-$USER} nordvpn set lan-discovery on"
+	defer <<<"sudo -u ${SUDO_USER:-$USER} nordvpn set killswitch off"
+	defer <<<"sudo -u ${SUDO_USER:-$USER} nordvpn set meshnet off"
+
+	# With Nord's firewall off, sockets bound to the LAN IP before connect leak into the
+	# tunnel and Nord's server then sends replies for every flow to the LAN IP (kernel RSTs them).
+	# /usr/local/sbin/vpn-stack loads this before each nordvpn connect.
+	defer <<-SH
+		mkdir -p /etc/nftables.d
+		cat > /etc/nftables.d/nordlynx-leak.nft <<-'NFT'
+			table inet nordlynx_leak
+			delete table inet nordlynx_leak
+			table inet nordlynx_leak {
+				chain postrouting {
+					type filter hook postrouting priority 100; policy accept;
+					oifname "nordlynx" ip saddr != 10.5.0.2 counter drop
+				}
+			}
+		NFT
+		nft -f /etc/nftables.d/nordlynx-leak.nft
+	SH
 
 	guard-desktop
 	apt nordvpn-gui
+}
+
+tailscale() {
+	guard tailscale
+
+	key tailscale https://pkgs.tailscale.com/stable/ubuntu/$VERSION_CODENAME.noarmor.gpg
+	src tailscale https://pkgs.tailscale.com/stable/ubuntu $VERSION_CODENAME main
+	apt tailscale
+	# Auth is interactive (device-level identity) -- do not automate: run once
+	# per machine: sudo tailscale up
+}
+
+ufw() {
+	apt ufw
+
+	# tailscale0 exists once the tailscale task has run; ufw stages rules for
+	# any interface name whether or not it's up yet
+	sudo ufw allow in on tailscale0 to any port 22 proto tcp
+	sudo ufw allow in on tailscale0 to any port 80 proto tcp
+	sudo ufw allow in on tailscale0 to any port 443 proto tcp
+	# work VPN range
+	sudo ufw allow proto tcp from 172.16.0.0/12 to any port 22
+	# mDNS/SSDP on wifi -- interface name is hardware/driver-dependent, verify
+	# it matches this machine's `ip -4 addr show` before relying on this rule
+	sudo ufw allow in on wlp0s20f3 from 239.255.255.250
+	# NOT enabled here: flipping the default-deny policy is a decision for
+	# whoever runs this locally (a bad allow-list can lock out SSH); run
+	# `sudo ufw enable` yourself once the rules above look right for this box
 }
 
 nvidia() {
@@ -404,7 +522,7 @@ performance() {
 
 	apt atop
 	apt bmon
-	apt dstat
+	apt pcp # dstat package gone from resolute; pcp ships /usr/bin/dstat
 	apt glances
 	apt htop
 	apt iftop
@@ -512,6 +630,13 @@ php-timezonedb() {
 	SH
 }
 
+printer() {
+	guard-desktop
+	guard printer-driver-fujixerox
+
+	apt printer-driver-fujixerox
+}
+
 powershell() {
 	guard-desktop
 	guard pwsh
@@ -520,18 +645,46 @@ powershell() {
 	apt powershell
 }
 
+shell() {
+	(
+		guard starship
+
+		ext https://starship.rs/install.sh sh -s -- -y -v latest
+	)
+
+	(
+		guard --file /usr/local/bin/libflyline.so
+
+		# @see https://github.com/HalFrgrd/flyline
+		on-amd64 tar libflyline.so libflyline.so.1.3.0 https://github.com/HalFrgrd/flyline/releases/download/v1.3.0/libflyline-v1.3.0-x86_64-unknown-linux-gnu.tar.gz
+		on-arm64 tar libflyline.so libflyline.so.1.3.0 https://github.com/HalFrgrd/flyline/releases/download/v1.3.0/libflyline-v1.3.0-aarch64-unknown-linux-gnu.tar.gz
+	)
+
+	(
+		guard --file "$HOME/.local/bin/herdr"
+
+		ext https://herdr.dev/install.sh sudo -u ${SUDO_USER:-$USER} -H sh
+		ext https://github.com/max-sixty/worktrunk/releases/latest/download/worktrunk-installer.sh sudo -u ${SUDO_USER:-$USER} -H sh
+		defer <<<"sudo -iu ${SUDO_USER:-$USER} herdr plugin install devashish2203/herdr-worktrunk -y"
+	)
+}
+
+signal() {
+	guard-desktop
+	guard signal-desktop
+
+	# Signal publishes one amd64-only repo under the "xenial" dist for every Ubuntu release @see https://signal.org/download/linux/
+	key signal-desktop https://updates.signal.org/desktop/apt/keys.asc
+	src signal-desktop https://updates.signal.org/desktop/apt xenial main
+	apt signal-desktop
+}
+
 snyk() {
 	guard-desktop
 	guard snyk
 
 	on-amd64 bin snyk https://downloads.snyk.io/cli/stable/snyk-linux
 	on-arm64 bin snyk https://downloads.snyk.io/cli/stable/snyk-linux-arm64
-}
-
-starship() {
-	guard starship
-
-	ext https://starship.rs/install.sh sh -s -- -y -v latest
 }
 
 steam() {
@@ -579,10 +732,13 @@ utils() {
 	apt diffutils
 	apt findutils
 	apt fzf
+	apt librsvg2-bin
 	apt moreutils
 	apt util-linux
+	bin tldr https://raw.githubusercontent.com/raylee/tldr/master/tldr
 
 	guard-desktop
+	apt wl-clipboard
 	apt x11-utils
 }
 
@@ -605,11 +761,44 @@ vlc() {
 	apt vlc
 }
 
+vm-images() {
+	guard qemu-img
+
+	apt qemu-utils # qemu-img converts the Ubuntu cloud image to VDI for the custodian VM e2e base
+	apt cloud-image-utils # cloud-localds seeds cloud-init for the unattended 24.04 VM base
+	apt genisoimage # fallback seed-ISO builder for cloud-init
+}
+
+waydroid() {
+	guard-desktop
+	guard waydroid
+
+	key waydroid https://repo.waydro.id/waydroid.gpg
+	src waydroid https://repo.waydro.id/ resolute main
+	apt waydroid
+}
+
 whatsapp() {
 	guard-desktop
 	guard whatsapp
 
+	apt fuse3
+	apt libfuse2t64 # AppImages need FUSE 2.x; fuse3 does not satisfy them
 	bin whatsapp https://github.com/WAClient/WALC/releases/download/v0.3.3/WALC-0.3.3.AppImage
+	# Electron sandbox needs unprivileged userns, restricted since 24.04 -- per-app AppArmor exception
+	defer <<-SH
+		cat <<-EOF > /etc/apparmor.d/whatsapp
+			abi <abi/5.0>,
+			include <tunables/global>
+
+			profile whatsapp /usr/local/bin/whatsapp flags=(unconfined) {
+				userns,
+
+				include if exists <local/whatsapp>
+			}
+		EOF
+		apparmor_parser -r /etc/apparmor.d/whatsapp
+	SH
 	defer <<-SH
 		cat <<-EOF > /usr/share/applications/WhatsApp.desktop
 			#!/user/bin/env xdg-open

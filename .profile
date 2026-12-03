@@ -25,14 +25,3 @@ fi
 if [ -d "$HOME/.local/bin" ] ; then
     PATH="$HOME/.local/bin:$PATH"
 fi
-
-
-# Added by Toolbox App
-export PATH="$PATH:/home/mihai-stancu/.local/share/JetBrains/Toolbox/scripts"
-
-
-# Generated for envman. Do not edit.
-[ -s "$HOME/.config/envman/load.sh" ] && source "$HOME/.config/envman/load.sh"
-
-# Added by LM Studio CLI (lms)
-export PATH="$PATH:/home/mihai-stancu/.lmstudio/bin"

@@ -9,7 +9,7 @@ source ~/Projects/curatorium/bash-import/.deps/trace.sh;
 #
 #region shortcuts
 
-alias claude='claude --dangerously-skip-permissions';
+alias claude='claude --remote-control --dangerously-skip-permissions';
 
 # overrides
 alias rm='rm -i'
@@ -17,6 +17,7 @@ alias cp='cp -i'
 alias mv='mv -i'
 alias mkdir='mkdir -p'
 alias du='du -kh'    # Makes a more readable output.
+alias md='glow -p -w 120'   # render markdown in pager
 alias df='df -kTh'
 
 # ls
@@ -353,8 +354,11 @@ function kpods() {
 }
 
 function krestart() {
-    query=$(sed 's|^i/|ingress/|; s|^d/|deploy/|; s|^c/|cronjob/|; s|^cron/|cronjob/|; s|^s/|service/|'<<<"$1"); shift;
-    $KUBECTL rollout restart "$query" "$@";
+    local queries=();
+    while [[ $# -gt 0 && "$1" != -* ]]; do
+      queries+=("$(sed 's|^i/|ingress/|; s|^d/|deploy/|; s|^c/|cronjob/|; s|^cron/|cronjob/|; s|^s/|service/|'<<<"$1")"); shift;
+    done
+    $KUBECTL rollout restart "${queries[@]}" "$@";
 }
 
 function kget() {

@@ -1,7 +1,7 @@
 .ssh/config
+.ssh/id_ed25519
+.ssh/id_mldsa44_ed25519
 .ssh/id_rsa
-.ssh/id_rsa_df
-.ssh/digibook_rsa
 .gnupg/pubring.kbx
 .gnupg/trustdb.gpg
 .gnupg/private-keys-v1.d/*

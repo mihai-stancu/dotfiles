@@ -37,13 +37,13 @@ unset MAILCHECK        # Don't want my shell to warn me of incoming mail.
 test -r "~/.dir_colors" && eval $(dircolors ~/.dir_colors)
 PROMPT_COMMAND="history -a${PROMPT_COMMAND:+;$PROMPT_COMMAND}";
 eval "$(starship init bash)";
+
 [[ -f ~/Dropbox/docs/motd.md ]] && shuf -n1 ~/Dropbox/docs/motd.md
 
-# peon-ping quick controls
-alias peon="bash /home/mihai-stancu/.claude/hooks/peon-ping/peon.sh"
-[ -f /home/mihai-stancu/.claude/hooks/peon-ping/completions.bash ] && source /home/mihai-stancu/.claude/hooks/peon-ping/completions.bash
-
-# Added by LM Studio CLI (lms)
-export PATH="$PATH:/home/mihai-stancu/.lmstudio/bin"
-# End of LM Studio CLI section
+# Flyline - enhanced Bash experience
+if [ -f /usr/local/bin/libflyline.so ]; then
+	enable -f /usr/local/bin/libflyline.so flyline
+	flyline mouse --mode disabled
+	flyline suggestions --auto-suggest false
+fi
 

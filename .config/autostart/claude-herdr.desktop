@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Claude Herdr
+Exec=terminator --no-dbus -p claude -x /home/mihai-stancu/.local/bin/herdr
+X-GNOME-Autostart-Delay=15
